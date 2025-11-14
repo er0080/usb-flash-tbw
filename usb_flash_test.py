@@ -166,13 +166,22 @@ class USBFlashTester:
         if self.args.force:
             return True
 
-        console.print("\n[bold red]WARNING: DESTRUCTIVE OPERATION[/bold red]")
-        console.print(f"[red]This will PERMANENTLY DESTROY ALL DATA on {self.device}[/red]")
-        console.print(f"Device size: {self.device_size_bytes / (1024**3):.2f} GB\n")
+        console.print("\n[bold red]╔══════════════════════════════════════════════════════════════╗[/bold red]")
+        console.print("[bold red]║           WARNING: DESTRUCTIVE OPERATION                     ║[/bold red]")
+        console.print("[bold red]╚══════════════════════════════════════════════════════════════╝[/bold red]\n")
 
-        response = console.input("[yellow]Type 'YES' to confirm and proceed: [/yellow]")
+        console.print(f"[red]This will PERMANENTLY DESTROY ALL DATA on:[/red]")
+        console.print(f"[bold yellow]  → {self.device}[/bold yellow]")
+        console.print(f"[dim]Device size: {self.device_size_bytes / (1024**3):.2f} GB[/dim]\n")
 
-        return response == "YES"
+        console.print(f"[yellow]To confirm, please type the device path exactly:[/yellow] [bold cyan]{self.device}[/bold cyan]")
+        response = console.input("[yellow]Enter device path: [/yellow]")
+
+        if response == self.device:
+            return True
+        else:
+            console.print(f"\n[red]✗ Confirmation failed:[/red] '{response}' does not match '{self.device}'")
+            return False
 
     def create_fio_job_file(self) -> Path:
         """Create fio job configuration file."""

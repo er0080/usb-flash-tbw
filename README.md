@@ -157,7 +157,7 @@ Features:
 
 1. **DATA DESTRUCTION**: This tool performs direct writes to block devices and will **permanently destroy all data** on the target device
 2. **Device Selection**: Triple-check the device path before running. Writing to the wrong device could destroy your operating system or important data
-3. **Confirmation Required**: By default, the tool requires explicit confirmation before starting. Use `--force` only in automated/scripted scenarios where you're certain of the target device
+3. **Confirmation Required**: By default, the tool requires you to type the exact device path (e.g., `/dev/sdb`) to confirm. This prevents accidental execution. Use `--force` only in automated/scripted scenarios where you're certain of the target device
 4. **Root Required**: Must be run with sudo/root privileges for block device access
 5. **Device Failure**: The test is designed to run until the device fails. Modern flash drives have wear leveling, but will eventually fail after sufficient writes
 

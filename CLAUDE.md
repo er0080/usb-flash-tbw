@@ -74,9 +74,9 @@ Output format has three sections:
 ## Safety Considerations
 
 When modifying this tool, maintain these safety features:
-- **Strict confirmation**: Require explicit user confirmation before writes (unless `--force`)
+- **Strict confirmation**: Require user to type exact device path (e.g., `/dev/sdb`) to confirm destructive operation, not just "YES". This prevents accidental confirmation and ensures user reads the target device. Bypass with `--force` flag only.
 - **Device path validation**: Verify block device exists and is not a partition of boot device
-- **Clear warnings**: Display destructive operation warnings prominently
+- **Clear warnings**: Display destructive operation warnings prominently with visual separators
 - **Graceful shutdown**: Always finalize logs and cleanup on interruption
 - **Root requirement**: Document that sudo is required for block device access
 
