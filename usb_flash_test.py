@@ -376,11 +376,6 @@ group_reporting=1
                     break
 
                 line = line.strip()
-                # DEBUG: Log all output lines to see what we're getting
-                if line:
-                    # Temporary debug - write to file
-                    with open('/tmp/fio_debug.log', 'a') as f:
-                        f.write(f"{line}\n")
 
                 # Look for status lines that contain write metrics or latency data
                 if line and (('write:' in line and ('IOPS=' in line or 'BW=' in line)) or
@@ -390,8 +385,6 @@ group_reporting=1
                         self.parse_fio_status_line(line)
 
         except Exception as e:
-            with open('/tmp/fio_debug.log', 'a') as f:
-                f.write(f"ERROR: {e}\n")
             pass  # Thread will exit gracefully
 
     def update_metrics(self):
