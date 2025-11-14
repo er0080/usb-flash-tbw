@@ -17,6 +17,9 @@ sudo uv run usb_flash_test.py --device /dev/sdb
 # With duration limit
 sudo uv run usb_flash_test.py --device /dev/sdb --duration 5h
 
+# Sequential writes for faster TBW accumulation
+sudo uv run usb_flash_test.py --device /dev/sdb --write-pattern sequential
+
 # Custom parameters
 sudo uv run usb_flash_test.py --device /dev/sdb --block-size 4k --iodepth 32 --numjobs 4
 ```
@@ -29,7 +32,9 @@ The tool is designed as a single Python script with these key responsibilities:
 
 1. **Device Validation & Safety**: Verifies block device exists, requires confirmation (or `--force` flag) before destructive operations
 2. **FIO Job Generation**: Creates fio configuration with:
-   - Random write pattern (`randwrite`)
+   - Configurable write pattern (maps `--write-pattern` to fio `rw` parameter):
+     - `random` → `randwrite` (default)
+     - `sequential` → `write`
    - Direct I/O (`direct=1`) to bypass cache
    - Full device coverage (`size=100%`)
 3. **Metrics Monitoring**: Polls fio and system at regular intervals for:
@@ -44,7 +49,9 @@ The tool is designed as a single Python script with these key responsibilities:
 
 - **Python dependencies**: Uses `rich` library for terminal UI (installed via `uv sync`)
 - **External tools**: Requires `fio` binary, optionally `smartctl` from smartmontools
-- **I/O pattern**: Random writes (more realistic wear than sequential)
+- **I/O pattern**: Configurable via `--write-pattern` flag:
+  - `random` (default): Random writes - more realistic wear testing
+  - `sequential`: Sequential writes - faster TBW accumulation
 - **Block device access**: Uses direct block device writes, bypassing filesystem
 - **Duration parsing**: Supports human-readable formats (1h, 30m, 2d) or unlimited
 
