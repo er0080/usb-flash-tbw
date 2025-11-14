@@ -79,6 +79,8 @@ class USBFlashTester:
         self.stop_event = threading.Event()
         self.fio_output_file: Optional[Path] = None
         self.log_data: Dict[str, Any] = {}
+        self.last_status_line = ""
+        self.status_lock = threading.Lock()
 
         # Setup signal handlers
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -199,7 +201,8 @@ group_reporting=1
                 'fio',
                 str(job_file),
                 '--output-format=json',
-                f'--output={self.fio_output_file}'
+                f'--output={self.fio_output_file}',
+                '--status-interval=1'  # Get status updates every second
             ]
 
             console.print("[green]Starting fio...[/green]")
@@ -208,7 +211,8 @@ group_reporting=1
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True
+                text=True,
+                bufsize=1  # Line buffered
             )
 
             # Wait a moment to ensure fio starts
@@ -254,8 +258,49 @@ group_reporting=1
         except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
             return None
 
+    def parse_fio_status_line(self, line: str) -> bool:
+        """Parse a single fio status line for live metrics."""
+        try:
+            # Fio status lines look like: "Jobs: 1 (f=1): [W(1)][100.0%][w=41.8MiB/s][w=10.7k IOPS][eta 00m:00s]"
+            # We need to extract write speed and IOPS from this
+
+            # Extract write speed
+            speed_match = re.search(r'\[w=([0-9.]+)([KMG]?)i?B/s\]', line)
+            if speed_match:
+                speed_value = float(speed_match.group(1))
+                speed_unit = speed_match.group(2)
+
+                # Convert to MB/s
+                if speed_unit == 'K' or speed_unit == 'k':
+                    self.metrics.write_speed_mbps = speed_value / 1024
+                elif speed_unit == 'G' or speed_unit == 'g':
+                    self.metrics.write_speed_mbps = speed_value * 1024
+                else:  # M or empty (MiB/s)
+                    self.metrics.write_speed_mbps = speed_value
+
+            # Extract IOPS
+            iops_match = re.search(r'\[w=([0-9.]+)k?\s+IOPS\]', line)
+            if iops_match:
+                iops_value = float(iops_match.group(1))
+                # Check if it's in thousands (k)
+                if 'k' in line[iops_match.start():iops_match.end()].lower():
+                    self.metrics.iops = int(iops_value * 1000)
+                else:
+                    self.metrics.iops = int(iops_value)
+
+            # Estimate bytes written based on average speed and elapsed time
+            if self.metrics.write_speed_mbps > 0:
+                self.metrics.total_bytes_written = int(
+                    self.metrics.write_speed_mbps * 1024 * 1024 * self.metrics.elapsed_seconds
+                )
+
+            return True
+
+        except Exception as e:
+            return False
+
     def parse_fio_output(self) -> bool:
-        """Parse fio JSON output to extract metrics."""
+        """Parse fio JSON output to extract final metrics."""
         try:
             if not self.fio_output_file or not self.fio_output_file.exists():
                 return False
@@ -270,7 +315,7 @@ group_reporting=1
             job = data['jobs'][0]
             write_data = job.get('write', {})
 
-            # Update metrics
+            # Update metrics with final accurate values
             self.metrics.total_bytes_written = write_data.get('io_bytes', 0)
             self.metrics.write_speed_mbps = write_data.get('bw', 0) / 1024  # Convert KB/s to MB/s
             self.metrics.iops = write_data.get('iops', 0)
@@ -291,9 +336,31 @@ group_reporting=1
             # FIO might still be writing the file
             return False
 
+    def read_fio_stderr(self):
+        """Background thread to read fio stderr for status updates."""
+        if not self.fio_process or not self.fio_process.stderr:
+            return
+
+        try:
+            for line in self.fio_process.stderr:
+                if self.stop_event.is_set():
+                    break
+
+                line = line.strip()
+                if line and ('Jobs:' in line or 'eta' in line):
+                    with self.status_lock:
+                        self.last_status_line = line
+                        self.parse_fio_status_line(line)
+
+        except Exception as e:
+            pass  # Thread will exit gracefully
+
     def update_metrics(self):
         """Update all metrics including temperature."""
-        self.parse_fio_output()
+        # Parse latest status line from fio
+        with self.status_lock:
+            if self.last_status_line:
+                self.parse_fio_status_line(self.last_status_line)
 
         # Update temperature
         temp = self.get_temperature()
@@ -388,6 +455,10 @@ group_reporting=1
     def monitoring_loop(self, live: Live):
         """Main monitoring loop that updates the display."""
         duration_seconds = self.parse_duration(self.args.duration) if self.args.duration else None
+
+        # Start background thread to read fio stderr
+        stderr_thread = threading.Thread(target=self.read_fio_stderr, daemon=True)
+        stderr_thread.start()
 
         while not self.stop_event.is_set():
             # Check if fio process is still running
@@ -484,7 +555,11 @@ group_reporting=1
             with Live(self.create_display(), refresh_per_second=1, console=console) as live:
                 self.monitoring_loop(live)
 
-            # Final metrics update
+            # Wait for fio to finish writing JSON output
+            time.sleep(1)
+
+            # Final metrics update from JSON file (more accurate than status lines)
+            self.parse_fio_output()
             self.update_metrics()
 
             # Determine final status
