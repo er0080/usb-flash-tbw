@@ -185,10 +185,13 @@ class USBFlashTester:
 
     def create_fio_job_file(self) -> Path:
         """Create fio job configuration file."""
+        # Map write pattern to fio rw parameter
+        rw_mode = 'write' if self.args.write_pattern == 'sequential' else 'randwrite'
+
         job_content = f"""[global]
 name=usb_endurance_test
 filename={self.device}
-rw=randwrite
+rw={rw_mode}
 bs={self.args.block_size}
 direct=1
 ioengine=libaio
@@ -426,10 +429,13 @@ group_reporting=1
 
     def create_header_panel(self) -> Panel:
         """Create the header panel with test configuration."""
+        # Format write pattern for display
+        pattern_display = self.args.write_pattern.capitalize() + " Write"
+
         content = f"""[bold]Device:[/bold]      {self.device}
 [bold]Capacity:[/bold]    {self.device_size_bytes / (1024**3):.2f} GB
 [bold]Block Size:[/bold]  {self.args.block_size:<10}  [bold]Jobs:[/bold]     {self.args.numjobs}
-[bold]I/O Depth:[/bold]   {self.args.iodepth:<10}  [bold]Pattern:[/bold]  Random Write
+[bold]I/O Depth:[/bold]   {self.args.iodepth:<10}  [bold]Pattern:[/bold]  {pattern_display}
 [bold]Duration:[/bold]    {self.args.duration if self.args.duration else 'Unlimited (Ctrl+C to stop)'}"""
 
         return Panel(
@@ -540,6 +546,7 @@ group_reporting=1
                 'device': self.device,
                 'device_size_bytes': self.device_size_bytes,
                 'block_size': self.args.block_size,
+                'write_pattern': self.args.write_pattern,
                 'iodepth': self.args.iodepth,
                 'numjobs': self.args.numjobs,
                 'duration': self.args.duration
@@ -656,6 +663,7 @@ def parse_arguments() -> argparse.Namespace:
 Examples:
   sudo %(prog)s --device /dev/sdb
   sudo %(prog)s --device /dev/sdb --duration 5h --block-size 4k
+  sudo %(prog)s --device /dev/sdb --write-pattern sequential
   sudo %(prog)s --device /dev/sdb --numjobs 4 --iodepth 32 --force
 
 WARNING: This tool will DESTROY ALL DATA on the specified device!
@@ -672,6 +680,13 @@ WARNING: This tool will DESTROY ALL DATA on the specified device!
         '--block-size',
         default='4k',
         help='Block size for I/O operations (default: 4k). Examples: 512, 4k, 64k, 1m'
+    )
+
+    parser.add_argument(
+        '--write-pattern',
+        choices=['random', 'sequential'],
+        default='random',
+        help='Write pattern to use (default: random). "random" is more realistic for wear; "sequential" is faster for accumulating TBW'
     )
 
     parser.add_argument(

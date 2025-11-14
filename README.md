@@ -87,6 +87,9 @@ sudo uv run usb_flash_test.py --device /dev/sdb --block-size 4k --iodepth 32
 # Run for specific duration (5 hours)
 sudo uv run usb_flash_test.py --device /dev/sdb --duration 5h
 
+# Use sequential writes (faster TBW accumulation)
+sudo uv run usb_flash_test.py --device /dev/sdb --write-pattern sequential
+
 # Use multiple jobs for parallel writes
 sudo uv run usb_flash_test.py --device /dev/sdb --numjobs 4
 
@@ -98,6 +101,7 @@ sudo uv run usb_flash_test.py --device /dev/sdb --force
 
 ```
 usage: usb_flash_test.py [-h] --device DEVICE [--block-size BLOCK_SIZE]
+                         [--write-pattern {random,sequential}]
                          [--iodepth IODEPTH] [--numjobs NUMJOBS]
                          [--duration DURATION] [--force]
                          [--log-file LOG_FILE] [--update-interval INTERVAL]
@@ -107,9 +111,13 @@ required arguments:
                            WARNING: All data will be destroyed!
 
 optional arguments:
-  -h, --help               Show this help message and exit
-  --block-size BLOCK_SIZE  Block size for I/O operations (default: 4k)
+  -h, --help                Show this help message and exit
+  --block-size BLOCK_SIZE   Block size for I/O operations (default: 4k)
                            Examples: 512, 4k, 64k, 1m
+  --write-pattern {random,sequential}
+                           Write pattern to use (default: random)
+                           "random" is more realistic for wear testing
+                           "sequential" is faster for TBW accumulation
   --iodepth IODEPTH        I/O depth/queue depth (default: 16)
   --numjobs NUMJOBS        Number of parallel jobs (default: 1)
   --duration DURATION      Test duration (e.g., 1h, 30m, 2d)
@@ -132,6 +140,8 @@ The tool provides a live-updating terminal display with color-coded status infor
 ║  Block Size:  4k                     Jobs:     1                             ║
 ║  I/O Depth:   16                     Pattern:  Random Write                  ║
 ║  Duration:    Unlimited (Ctrl+C to stop)                                     ║
+║                                                                              ║
+║  Note: Use --write-pattern sequential for faster TBW accumulation           ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
 
 Test started at: 2025-11-14 13:45:32
@@ -174,6 +184,7 @@ The tool generates a JSON log file with comprehensive test data:
     "device": "/dev/sdb",
     "device_size_bytes": 64023257088,
     "block_size": "4k",
+    "write_pattern": "random",
     "iodepth": 16,
     "numjobs": 1,
     "duration": null
@@ -206,13 +217,23 @@ The tool generates a JSON log file with comprehensive test data:
 1. **Device Validation**: Verifies the target device exists and is a block device
 2. **Capacity Detection**: Determines the full size of the device
 3. **FIO Configuration**: Generates an fio job file with:
-   - Random write pattern (`randwrite`)
+   - Configurable write pattern (random or sequential)
+   - Random writes (`randwrite`) simulate realistic wear - default
+   - Sequential writes (`write`) maximize TBW accumulation speed
    - Full device coverage (`size=100%`)
    - Direct I/O to bypass caching (`direct=1`)
    - User-specified parameters
 4. **Continuous Monitoring**: Polls fio output and system metrics at regular intervals
 5. **Logging**: Records all metrics to JSON file for post-test analysis
 6. **Graceful Shutdown**: Handles Ctrl+C to stop test and finalize logs
+
+## Write Pattern Selection
+
+The tool supports two write patterns:
+
+- **Random Write (default)**: More realistic workload that simulates typical flash drive usage. Better for actual endurance testing as it exercises wear leveling algorithms.
+
+- **Sequential Write**: Faster at accumulating TBW. Useful when you want to reach high TBW values quickly, though less representative of real-world usage patterns.
 
 ## Estimating Test Duration
 
