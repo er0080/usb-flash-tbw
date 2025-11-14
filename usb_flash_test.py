@@ -261,32 +261,35 @@ group_reporting=1
     def parse_fio_status_line(self, line: str) -> bool:
         """Parse a single fio status line for live metrics."""
         try:
-            # Fio status lines look like: "Jobs: 1 (f=1): [W(1)][100.0%][w=41.8MiB/s][w=10.7k IOPS][eta 00m:00s]"
+            # Fio status lines look like: "write: IOPS=190k, BW=743MiB/s (779MB/s)(666MiB/897msec)"
             # We need to extract write speed and IOPS from this
 
-            # Extract write speed
-            speed_match = re.search(r'\[w=([0-9.]+)([KMG]?)i?B/s\]', line)
-            if speed_match:
-                speed_value = float(speed_match.group(1))
-                speed_unit = speed_match.group(2)
-
-                # Convert to MB/s
-                if speed_unit == 'K' or speed_unit == 'k':
-                    self.metrics.write_speed_mbps = speed_value / 1024
-                elif speed_unit == 'G' or speed_unit == 'g':
-                    self.metrics.write_speed_mbps = speed_value * 1024
-                else:  # M or empty (MiB/s)
-                    self.metrics.write_speed_mbps = speed_value
-
-            # Extract IOPS
-            iops_match = re.search(r'\[w=([0-9.]+)k?\s+IOPS\]', line)
+            # Extract IOPS (format: IOPS=190k or IOPS=190000)
+            iops_match = re.search(r'IOPS=([0-9.]+)([kKmM]?)', line)
             if iops_match:
                 iops_value = float(iops_match.group(1))
-                # Check if it's in thousands (k)
-                if 'k' in line[iops_match.start():iops_match.end()].lower():
+                iops_unit = iops_match.group(2).lower()
+
+                if iops_unit == 'k':
                     self.metrics.iops = int(iops_value * 1000)
+                elif iops_unit == 'm':
+                    self.metrics.iops = int(iops_value * 1_000_000)
                 else:
                     self.metrics.iops = int(iops_value)
+
+            # Extract bandwidth (format: BW=743MiB/s or BW=779MB/s)
+            bw_match = re.search(r'BW=([0-9.]+)([KMG]?)i?B/s', line)
+            if bw_match:
+                bw_value = float(bw_match.group(1))
+                bw_unit = bw_match.group(2).upper()
+
+                # Convert to MiB/s
+                if bw_unit == 'K':
+                    self.metrics.write_speed_mbps = bw_value / 1024
+                elif bw_unit == 'G':
+                    self.metrics.write_speed_mbps = bw_value * 1024
+                else:  # M or empty
+                    self.metrics.write_speed_mbps = bw_value
 
             # Estimate bytes written based on average speed and elapsed time
             if self.metrics.write_speed_mbps > 0:
@@ -336,18 +339,21 @@ group_reporting=1
             # FIO might still be writing the file
             return False
 
-    def read_fio_stderr(self):
-        """Background thread to read fio stderr for status updates."""
-        if not self.fio_process or not self.fio_process.stderr:
+    def read_fio_output(self):
+        """Background thread to read fio output for status updates."""
+        if not self.fio_process:
             return
 
         try:
+            # Read from both stdout and stderr
+            # Fio status updates go to stderr
             for line in self.fio_process.stderr:
                 if self.stop_event.is_set():
                     break
 
                 line = line.strip()
-                if line and ('Jobs:' in line or 'eta' in line):
+                # Look for status lines that contain write metrics
+                if line and 'write:' in line and ('IOPS=' in line or 'BW=' in line):
                     with self.status_lock:
                         self.last_status_line = line
                         self.parse_fio_status_line(line)
@@ -456,9 +462,9 @@ group_reporting=1
         """Main monitoring loop that updates the display."""
         duration_seconds = self.parse_duration(self.args.duration) if self.args.duration else None
 
-        # Start background thread to read fio stderr
-        stderr_thread = threading.Thread(target=self.read_fio_stderr, daemon=True)
-        stderr_thread.start()
+        # Start background thread to read fio output
+        output_thread = threading.Thread(target=self.read_fio_output, daemon=True)
+        output_thread.start()
 
         while not self.stop_event.is_set():
             # Check if fio process is still running
