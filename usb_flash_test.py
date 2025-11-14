@@ -181,7 +181,6 @@ size=100%
 time_based=1
 runtime={'infinite' if not self.args.duration else self.parse_duration(self.args.duration)}
 group_reporting=1
-output-format=json
 
 [job1]
 """
