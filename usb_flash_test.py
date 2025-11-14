@@ -35,7 +35,7 @@ class TestMetrics:
     """Container for test metrics."""
 
     def __init__(self):
-        self.start_time = datetime.now()
+        self.start_time: Optional[datetime] = None
         self.total_bytes_written = 0
         self.write_speed_mbps = 0.0
         self.iops = 0
@@ -47,6 +47,10 @@ class TestMetrics:
         self.max_temperature_c: Optional[int] = None
         self.metrics_history: List[Dict[str, Any]] = []
 
+    def start(self):
+        """Start the test timer."""
+        self.start_time = datetime.now()
+
     @property
     def tbw(self) -> float:
         """Total Bytes Written in terabytes."""
@@ -55,6 +59,8 @@ class TestMetrics:
     @property
     def elapsed_seconds(self) -> int:
         """Elapsed time since test start in seconds."""
+        if self.start_time is None:
+            return 0
         return int((datetime.now() - self.start_time).total_seconds())
 
     @property
@@ -78,6 +84,7 @@ class USBFlashTester:
         self.fio_process: Optional[subprocess.Popen] = None
         self.stop_event = threading.Event()
         self.fio_output_file: Optional[Path] = None
+        self.fio_job_file: Optional[Path] = None
         self.log_data: Dict[str, Any] = {}
         self.last_status_line = ""
         self.status_lock = threading.Lock()
@@ -195,14 +202,17 @@ group_reporting=1
         """Start the fio process."""
         try:
             job_file = self.create_fio_job_file()
-            self.fio_output_file = Path(tempfile.mktemp(suffix='.json'))
+            # We'll parse live output instead of using JSON output file
+            # JSON output suppresses status updates
+            self.fio_output_file = None
+            self.fio_job_file = job_file
 
             cmd = [
                 'fio',
                 str(job_file),
-                '--output-format=json',
-                f'--output={self.fio_output_file}',
-                '--status-interval=1'  # Get status updates every second
+                '--status-interval=1',  # Get status updates every second
+                '--eta=always',  # Always show ETA
+                '--eta-newline=1'  # Output status on new lines (easier to parse)
             ]
 
             console.print("[green]Starting fio...[/green]")
@@ -210,7 +220,7 @@ group_reporting=1
             self.fio_process = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.STDOUT,  # Merge stderr into stdout
                 text=True,
                 bufsize=1  # Line buffered
             )
@@ -221,11 +231,8 @@ group_reporting=1
             # Check if process started successfully
             if self.fio_process.poll() is not None:
                 stdout, stderr = self.fio_process.communicate()
-                console.print(f"[red]FIO failed to start:[/red]\n{stderr}")
+                console.print(f"[red]FIO failed to start:[/red]\n{stdout}")
                 return False
-
-            # Clean up job file
-            job_file.unlink()
 
             return True
 
@@ -262,7 +269,7 @@ group_reporting=1
         """Parse a single fio status line for live metrics."""
         try:
             # Fio status lines look like: "write: IOPS=190k, BW=743MiB/s (779MB/s)(666MiB/897msec)"
-            # We need to extract write speed and IOPS from this
+            # Latency lines look like: "lat (usec): min=125, max=61152, avg=428.89, stdev=1124.56"
 
             # Extract IOPS (format: IOPS=190k or IOPS=190000)
             iops_match = re.search(r'IOPS=([0-9.]+)([kKmM]?)', line)
@@ -290,6 +297,24 @@ group_reporting=1
                     self.metrics.write_speed_mbps = bw_value * 1024
                 else:  # M or empty
                     self.metrics.write_speed_mbps = bw_value
+
+            # Extract latency (format: "lat (usec): min=125, max=61152, avg=428.89" or "lat (msec): ...")
+            lat_match = re.search(r'lat \((usec|msec)\):\s+min=([0-9.]+),\s+max=([0-9.]+),\s+avg=([0-9.]+)', line)
+            if lat_match:
+                unit = lat_match.group(1)
+                min_lat = float(lat_match.group(2))
+                max_lat = float(lat_match.group(3))
+                avg_lat = float(lat_match.group(4))
+
+                # Convert to milliseconds
+                if unit == 'usec':
+                    self.metrics.min_latency_ms = min_lat / 1000
+                    self.metrics.max_latency_ms = max_lat / 1000
+                    self.metrics.avg_latency_ms = avg_lat / 1000
+                else:  # msec
+                    self.metrics.min_latency_ms = min_lat
+                    self.metrics.max_latency_ms = max_lat
+                    self.metrics.avg_latency_ms = avg_lat
 
             # Estimate bytes written based on average speed and elapsed time
             if self.metrics.write_speed_mbps > 0:
@@ -341,24 +366,32 @@ group_reporting=1
 
     def read_fio_output(self):
         """Background thread to read fio output for status updates."""
-        if not self.fio_process:
+        if not self.fio_process or not self.fio_process.stdout:
             return
 
         try:
-            # Read from both stdout and stderr
-            # Fio status updates go to stderr
-            for line in self.fio_process.stderr:
+            # Read from stdout (stderr is merged into stdout)
+            for line in self.fio_process.stdout:
                 if self.stop_event.is_set():
                     break
 
                 line = line.strip()
-                # Look for status lines that contain write metrics
-                if line and 'write:' in line and ('IOPS=' in line or 'BW=' in line):
+                # DEBUG: Log all output lines to see what we're getting
+                if line:
+                    # Temporary debug - write to file
+                    with open('/tmp/fio_debug.log', 'a') as f:
+                        f.write(f"{line}\n")
+
+                # Look for status lines that contain write metrics or latency data
+                if line and (('write:' in line and ('IOPS=' in line or 'BW=' in line)) or
+                            ('lat (' in line and 'min=' in line and 'avg=' in line)):
                     with self.status_lock:
                         self.last_status_line = line
                         self.parse_fio_status_line(line)
 
         except Exception as e:
+            with open('/tmp/fio_debug.log', 'a') as f:
+                f.write(f"ERROR: {e}\n")
             pass  # Thread will exit gracefully
 
     def update_metrics(self):
@@ -402,6 +435,12 @@ group_reporting=1
             title="[bold cyan]USB Flash Drive Endurance Test[/bold cyan]",
             border_style="cyan"
         )
+
+    def create_start_message(self) -> str:
+        """Create the test started message."""
+        if self.metrics.start_time:
+            return f"[dim]Test started at: {self.metrics.start_time.strftime('%Y-%m-%d %H:%M:%S')}[/dim]"
+        return "[dim]Test starting...[/dim]"
 
     def create_metrics_table(self) -> Table:
         """Create the metrics display table."""
@@ -448,7 +487,7 @@ group_reporting=1
         layout = Table.grid(padding=0)
         layout.add_row(self.create_header_panel())
         layout.add_row()
-        layout.add_row(f"[dim]Test started at: {self.metrics.start_time.strftime('%Y-%m-%d %H:%M:%S')}[/dim]")
+        layout.add_row(self.create_start_message())
         layout.add_row()
         layout.add_row(self.create_metrics_table())
         layout.add_row()
@@ -495,7 +534,7 @@ group_reporting=1
 
         self.log_data = {
             'test_info': {
-                'start_time': self.metrics.start_time.isoformat(),
+                'start_time': self.metrics.start_time.isoformat() if self.metrics.start_time else None,
                 'device': self.device,
                 'device_size_bytes': self.device_size_bytes,
                 'block_size': self.args.block_size,
@@ -536,6 +575,12 @@ group_reporting=1
             except:
                 pass
 
+        if self.fio_job_file and self.fio_job_file.exists():
+            try:
+                self.fio_job_file.unlink()
+            except:
+                pass
+
     def run(self) -> int:
         """Main execution method."""
         try:
@@ -556,16 +601,15 @@ group_reporting=1
             if not self.start_fio():
                 return 1
 
+            # Start the test timer NOW (after user confirmation and fio start)
+            self.metrics.start()
+
             # Run monitoring loop with live display
             console.print()
             with Live(self.create_display(), refresh_per_second=1, console=console) as live:
                 self.monitoring_loop(live)
 
-            # Wait for fio to finish writing JSON output
-            time.sleep(1)
-
-            # Final metrics update from JSON file (more accurate than status lines)
-            self.parse_fio_output()
+            # Final metrics update
             self.update_metrics()
 
             # Determine final status
